@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { openPdf, type OpenPdfTask, type PdfDocument } from "../../modules/pdf-viewer/index.ts";
+import { openPdf, type PdfDocument } from "../../modules/pdf-viewer/index.ts";
 import { buildIndex, type DocIndex } from "../lib/anchor.ts";
 import { parseGraphFile } from "../lib/parse.ts";
 import { activeBoxes, onScreen as computeOnScreen, primaryBox, recordBoxes, resolveAll, type VisibleBand } from "../lib/resolve.ts";
@@ -17,7 +17,7 @@ import { OutlineView } from "./OutlineView.tsx";
 import { Connectors } from "./Connectors.tsx";
 
 interface Loaded {
-  doc: PdfDocument;
+  doc: PdfDocument | null;
   idx: DocIndex;
   graphs: (MiraGraph & { source: GraphSource })[];
 }
@@ -29,53 +29,43 @@ async function loadGraph(src: GraphSource, i: number): Promise<MiraGraph & { sou
 }
 
 export function Reader({ paper, onBack }: { paper: PaperSource; onBack(): void }) {
-  const [state, setState] = useState<Loaded | null>(null);
+  const [pdf, setPdf] = useState<{ doc: PdfDocument; idx: DocIndex } | null>(null);
+  const [graphs, setGraphs] = useState<Loaded["graphs"] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let dead = false;
-    let loading: OpenPdfTask | undefined;
-    (async () => {
-      try {
-        loading = openPdf(paper.pdfBytes ? { bytes: paper.pdfBytes } : { url: paper.pdfUrl! });
-        const doc = await loading.promise;
-        if (dead) return;
-        const idx = buildIndex(doc.pages);
-        const srcs = [...paper.graphs, ...(await extraGraphs(paper.id))];
-        const graphs = [];
-        for (const [i, s] of srcs.entries()) {
-          try {
-            graphs.push(await loadGraph(s, i));
-          } catch (e) {
-            console.warn("graph failed", s.file, e);
-          }
-        }
-        if (!dead) setState({ doc, idx, graphs });
-      } catch (e) {
-        if (!dead) setError(String(e));
-      }
-    })();
+    const loading = openPdf(paper.pdfBytes ? { bytes: paper.pdfBytes } : { url: paper.pdfUrl! });
+    void loading.promise.then((doc) => {
+      if (!dead) setPdf({ doc, idx: buildIndex(doc.pages) });
+    }).catch((e) => { if (!dead) setError(String(e)); });
+    void (async () => {
+      const srcs = [...paper.graphs, ...(await extraGraphs(paper.id))];
+      const results = await Promise.all(srcs.map(async (src, i) => {
+        try { return await loadGraph(src, i); }
+        catch (e) { console.warn("graph failed", src.file, e); return null; }
+      }));
+      if (!dead) setGraphs(results.filter((g) => g !== null));
+    })().catch((e) => { if (!dead) { console.warn("graphs failed", e); setGraphs([]); } });
     return () => {
       dead = true;
-      void loading?.destroy().catch((e) => console.warn("PDF cleanup failed", e));
+      void loading.destroy().catch((e) => console.warn("PDF cleanup failed", e));
     };
   }, [paper]);
 
-  if (error)
-    return (
-      <div className="center-msg">
-        <p>Could not open this paper: {error}</p>
-        <button onClick={onBack}>Back</button>
-        {paper.arxivPage && <p><a href={paper.arxivPage} target="_blank" rel="noopener noreferrer">Open on arXiv</a></p>}
-      </div>
-    );
-  if (!state) return <div className="center-msg">Reading the PDF and placing the graph…</div>;
-  return <ReaderLoaded paper={paper} loaded={state} setLoaded={setState} onBack={onBack} />;
+  if (!graphs) return <div className="center-msg"><p role="status">Loading graph…</p><PdfStatus paper={paper} error={error} /><button onClick={onBack}>Back to library</button></div>;
+  return <ReaderLoaded paper={paper} loaded={{ doc: pdf?.doc ?? null, idx: pdf?.idx ?? EMPTY_INDEX, graphs }} setLoaded={(l) => setGraphs(l.graphs)} onBack={onBack} pdfError={error} />;
 }
 
-function ReaderLoaded({ paper, loaded, setLoaded, onBack }: { paper: PaperSource; loaded: Loaded; setLoaded(l: Loaded): void; onBack(): void }) {
+const EMPTY_INDEX = buildIndex([]);
+function PdfStatus({ paper, error }: { paper: PaperSource; error: string | null }) {
+  return <div className="center-msg"><p role="status">{error ? `Could not load the PDF: ${error}` : paper.arxivPage ? "Loading PDF from arXiv and preparing passages…" : "Loading PDF and preparing passages…"}</p>
+  </div>;
+}
+
+function ReaderLoaded({ paper, loaded, setLoaded, onBack, pdfError }: { pdfError: string | null; paper: PaperSource; loaded: Loaded; setLoaded(l: Loaded): void; onBack(): void }) {
   const { doc, idx, graphs } = loaded;
-  const { pages } = doc;
+  const pages = doc?.pages ?? [];
   const [gid, setGid] = useState(graphs[0]?.id ?? "");
   const graph = graphs.find((g) => g.id === gid) ?? graphs[0];
   const [selection, setSelection] = useState<Selection>(null);
@@ -252,6 +242,7 @@ function ReaderLoaded({ paper, loaded, setLoaded, onBack }: { paper: PaperSource
   // Quote-matching problems are a property of the map file, not something a
   // reader acts on: report them to the developer console only.
   useEffect(() => {
+    if (!doc) return;
     const rows: { id: string; text: string; problem: string; quote: string }[] = [];
     for (const [id, a] of anchors) {
       const rec = eff.byId.get(id);
@@ -268,7 +259,7 @@ function ReaderLoaded({ paper, loaded, setLoaded, onBack }: { paper: PaperSource
       for (const w of graph?.warnings ?? []) console.debug("loader:", w);
       console.groupEnd();
     }
-  }, [anchors, eff, graph]);
+  }, [anchors, eff, graph, doc]);
   const startDrag = (e: React.PointerEvent) => {
     const W = window.innerWidth;
     const move = (ev: PointerEvent) => setSplit(Math.min(0.75, Math.max(0.3, ev.clientX / W)));
@@ -301,14 +292,13 @@ function ReaderLoaded({ paper, loaded, setLoaded, onBack }: { paper: PaperSource
           <button className="ghost small" onClick={onBack} title="Back to library">
             ← Library
           </button>
-          <span className="doc-title" title={paper.title}>
-            {paper.title}
-          </span>
+          <div className="doc-heading"><span className="doc-title" title={paper.title}>{paper.title}</span>
+          {paper.arxivPage && <a href={paper.arxivPage} target="_blank" rel="noopener noreferrer">[arxiv]</a>}</div>
           <label className="toggle" title="Colored marks in the margin for every grounded record; click one to select it">
             <input type="checkbox" checked={showMarks} onChange={(e) => setShowMarks(e.target.checked)} /> margin marks
           </label>
         </div>
-        <PdfViewer
+        {doc ? <PdfViewer
           ref={viewer}
           doc={doc}
           pages={pages}
@@ -326,7 +316,7 @@ function ReaderLoaded({ paper, loaded, setLoaded, onBack }: { paper: PaperSource
           onVisible={onVisible}
           onUserScroll={view === "sequence" ? onPdfUserScroll : undefined}
           syncLine={SYNC_LINE}
-        />
+        /> : <PdfStatus paper={paper} error={pdfError} />}
       </div>
       <div className="divider" onPointerDown={startDrag} title="Drag to resize" />
       <div className="pane side-pane">
@@ -417,7 +407,7 @@ function ReaderLoaded({ paper, loaded, setLoaded, onBack }: { paper: PaperSource
               onHover={setHover}
             />
           )}
-          {view !== "sequence" && shownIds.overview && (
+          {doc && view !== "sequence" && shownIds.overview && (
             <div className="graph-hud">
               <span className="small muted">Nothing on this part of the page is in the graph, so its questions and claims are shown.</span>
             </div>

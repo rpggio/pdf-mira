@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import type { PaperRecord, Stage } from "../src/lib/papers.ts";
-import { ApiError, fetchMarkdown, fetchMetadata, normalizeArxiv } from "./arxiv.ts";
+import { ApiError, fetchMarkdown, fetchMetadata, fetchPdfText, normalizeArxiv, validateArticleMarkdown } from "./arxiv.ts";
 import { convertMarkdown, validateMira } from "./converter.ts";
 import { auditMap } from "./map-topology.ts";
 
@@ -55,6 +55,7 @@ async function acquire(dir: string): Promise<(() => Promise<void>) | null> {
 export interface Adapters {
   metadata: typeof fetchMetadata;
   markdown: typeof fetchMarkdown;
+  pdfText: typeof fetchPdfText;
   convert: typeof convertMarkdown;
 }
 export class PaperStore {
@@ -63,7 +64,7 @@ export class PaperStore {
   private jobs = new Set<Promise<void>>();
   constructor(root = process.env.PAPERS_DIR ?? "data/papers", adapters: Partial<Adapters> = {}) {
     this.root = resolve(root);
-    this.adapters = { metadata: fetchMetadata, markdown: fetchMarkdown, convert: convertMarkdown, ...adapters };
+    this.adapters = { metadata: fetchMetadata, markdown: fetchMarkdown, pdfText: fetchPdfText, convert: convertMarkdown, ...adapters };
   }
   dir(id: string) { return join(this.root, storageKey(id)); }
   async get(id: string): Promise<PaperRecord | null> {
@@ -124,7 +125,7 @@ export class PaperStore {
       const paper = await this.get(id);
       if (!paper) throw new ApiError(404, "NOT_FOUND", "Paper not found.", false);
       if (paper.status !== "error") return paper;
-      if (!paper.error?.retryable) throw new ApiError(409, "NOT_RETRYABLE", "This failure cannot be retried.", false);
+      if (!paper.error?.retryable && paper.error?.code !== "NO_USABLE_HTML") throw new ApiError(409, "NOT_RETRYABLE", "This failure cannot be retried.", false);
       paper.status = "processing"; delete paper.error;
       await this.save(paper); await this.log(id, "retry");
       handedOff = true; this.track(this.process(paper, unlock)); return paper;
@@ -134,11 +135,36 @@ export class PaperStore {
     const dir = this.dir(p.id);
     const stage = async (s: Stage) => { p.stage = s; await this.save(p); await this.log(p.id, s); };
     try {
-      if (!(await exists(join(dir, "paper.md")))) {
+      let usePdf = false;
+      let cached = await exists(join(dir, "paper.md"));
+      if (cached) {
+        try { validateArticleMarkdown(await readFile(join(dir, "paper.md"), "utf8")); }
+        catch (error) {
+          if (!(error instanceof ApiError) || error.code !== "NO_USABLE_HTML") throw error;
+          cached = false; usePdf = true;
+          await this.log(p.id, "invalid_text_cache", { code: error.code });
+        }
+      }
+      if (!cached) {
         await stage("fetching_markdown");
-        const md = await this.adapters.markdown(p.id);
-        await atomicWrite(join(dir, "paper.md"), md.text);
-        p.provenance = { ...p.provenance, markdown: { url: md.url, provider: "arxiv2md", removeReferences: false, removeCitations: false, acquiredAt: new Date().toISOString() } };
+        if (!usePdf) {
+          try {
+            const md = await this.adapters.markdown(p.id);
+            validateArticleMarkdown(md.text);
+            await atomicWrite(join(dir, "paper.md"), md.text);
+            p.provenance = { ...p.provenance, markdown: { url: md.url, provider: "arxiv2md", removeReferences: false, removeCitations: false, acquiredAt: new Date().toISOString() } };
+          } catch (error) {
+            if (!(error instanceof ApiError) || error.code !== "NO_USABLE_HTML") throw error;
+            usePdf = true;
+          }
+        }
+        if (usePdf) {
+          await stage("fetching_pdf");
+          const pdf = await this.adapters.pdfText(p.id);
+          await atomicWrite(join(dir, "paper.md"), pdf.text);
+          p.provenance = { ...p.provenance, markdown: { url: pdf.url, provider: "pdfjs", format: "pdf-text", pages: pdf.pages, acquiredAt: new Date().toISOString() } };
+          await this.log(p.id, "pdf_text_acquired", { pages: pdf.pages, chars: pdf.text.length });
+        }
         await this.save(p);
       }
       if (!p.artifacts.mira) {
@@ -154,18 +180,23 @@ export class PaperStore {
   }
   private async generateMap(p: PaperRecord, file: string) {
     const dir = this.dir(p.id);
-    p.stage = "converting_mira";
     const markdown = await readFile(join(dir, "paper.md"), "utf8");
+    try { validateArticleMarkdown(markdown); } catch (error) {
+      p.stage = "fetching_markdown";
+      throw error;
+    }
+    p.stage = "converting_mira";
     // Compact Sol took about 73 seconds on a 187k-character paper.
     // Input size is a rough proxy for work, so leave room for generation.
     p.conversionEstimate = { startedAt: new Date().toISOString(), durationSeconds: Math.ceil(32 + markdown.length / 4500) };
     await this.save(p);
     await this.log(p.id, p.stage);
     let logged = Promise.resolve();
+    const pdfText = (p.provenance?.markdown as { format?: string } | undefined)?.format === "pdf-text";
     const result = await this.adapters.convert(p.id, markdown, (progress) => {
       logged = logged.then(() => this.log(p.id, "extraction_progress", { ...progress }));
       void logged.catch(() => {});
-    });
+    }, { pdfText });
     await logged;
     const { document, graph } = validateMira(result.jsonld);
     const candidate = auditMap(graph);
@@ -195,7 +226,7 @@ export class PaperStore {
     p.artifacts.mira = url;
     p.provenance = { ...p.provenance, conversion: result.provenance };
     p.graphs = [{ file, url, label: "MIRA-extraction",
-      provenance: `AI reconstruction by ${result.provenance.converterVersion}; model: ${result.provenance.model}${prompt}` }, ...extraMaps];
+      provenance: `AI reconstruction by ${result.provenance.converterVersion}; model: ${result.provenance.model}${prompt}${pdfText ? "; from PDF text (reading order may be approximate)" : ""}` }, ...extraMaps];
     await this.log(p.id, "extraction_complete", result.provenance);
   }
   async regenerate(id: string): Promise<PaperRecord> {

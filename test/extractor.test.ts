@@ -83,6 +83,16 @@ describe("default MIRA-extraction integration", () => {
     expect((await convertMarkdown("2501.11120v1", markdown)).provenance.requestedModel).toBe("operator/chosen-model");
     expect(JSON.parse(fetcher.mock.calls[0][1].body as string).model).toBe("operator/chosen-model");
   });
+  it("warns about PDF reading order in the system prompt and records the prompt version", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "test-key");
+    const fetcher = streamedModel();
+    const result = await convertMarkdown("2501.11120v1", markdown, undefined, { pdfText: true });
+    const body = JSON.parse(fetcher.mock.calls[0][1].body as string);
+    expect(body.messages[0].content).toContain("PDF TEXT INPUT");
+    expect(body.messages[0].content).toContain("Infer the intended reading sequence");
+    expect(body.messages[0].content).toContain("never invent missing text");
+    expect(result.provenance.promptVersion).toBe("compact-v5-pdf-v1");
+  });
   it("rejects missing credentials and oversized papers before making a model call", async () => {
     const fetcher = streamedModel();
     vi.stubEnv("OPENROUTER_API_KEY", "");

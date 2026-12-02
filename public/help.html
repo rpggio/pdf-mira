@@ -94,7 +94,7 @@
 <p class="muted">Imported PDFs open directly from arXiv. Generated graphs are shared in the Library. Additional graphs you load with <b>+ graph</b> stay in your browser.</p>
 
 <h3 id="prompt-changes">Changes to the converter prompt</h3>
-<p>This app adds a short instruction to the converter’s own prompt; it does not replace it. The addition asks for one grounded reading of the argument: central questions with answering claims, separate evidence for distinct comparisons and examples, a supporting or opposing path from every piece of evidence to a question, and sources only for works other than the paper itself. It also gives a target number of cards that grows with the paper’s length, as a guide rather than a limit. The converter’s record types and output format are unchanged.</p>
+<p>This app adds a short instruction to the converter’s own prompt; it does not replace it. For PDF text, an additional instruction warns about extraction order and asks the model to infer the reading sequence from context without inventing missing text. The addition asks for one grounded reading of the argument: central questions with answering claims, separate evidence for distinct comparisons and examples, a supporting or opposing path from every piece of evidence to a question, and sources only for works other than the paper itself. It also gives a target number of cards that grows with the paper’s length, as a guide rather than a limit. The converter’s record types and output format are unchanged.</p>
 
 <h2 id="invite">Private access</h2>
 <p>On the invite page, you can preview the reader. Open the link from your invitation to enter. If <b>Request access</b> is available, select it to ask for an invite. If you need a new link, ask the person who shared it.</p>
@@ -110,7 +110,7 @@
 <ol class="steps">
   <li>In the <b>Library</b>, enter an <b>arXiv URL or ID</b>. Include the version in the ID to import a specific version. If you omit it, the server uses the current version.</li>
   <li>The paper appears after its metadata is resolved. Its card shows each step as the server fetches the text and generates the default graph. No graph file or model settings are needed for import. You can leave the page and come back.</li>
-  <li>When it has finished, click the paper. The <b>MIRA-extraction</b> graph opens by default. Read the paper on the left and the graph on the right. Click any card to find its passage.</li>
+  <li>When it has finished, click the paper. The <b>MIRA-extraction</b> graph opens by default, while the PDF loads separately from arXiv. The PDF pane shows a loading message until it is ready. Select <b>[arxiv]</b> inside a Library card’s expanded Abstract or beside the title in the reader to open the paper’s arXiv page in a new tab. Read the paper on the left and the graph on the right. Click any card to find its passage.</li>
 </ol>
 <p>The Library requests all papers stored on this server whenever it opens. <b>Papers</b> shows ready and processing entries, newest capture first. <b>Papers with errors</b> is a separate list below, also newest capture first. Capturing a paper again reuses the same version’s saved record and does not restart a failed job. When the server starts with an empty library, it adds a few example papers.</p>
 <figure>
@@ -126,14 +126,14 @@
 <p>To generate the graph, the server sends the paper’s full text to OpenRouter and keeps a private text cache for retries. Graphs can include short passages from the paper.</p>
 
 <h2 id="processing">Processing and errors</h2>
-<p>While a paper is processing, its card is dimmed and the progress bar shows the current step: <b>Fetching metadata</b>, <b>Fetching Markdown</b>, then <b>Generating graph</b>. During <b>Generating graph</b>, the bar shows an estimate of time left when one is available. The estimate can run out before the graph is ready. The bar then continues without a countdown. The Library checks processing papers automatically. Reopening the Library resumes these checks. A paper’s <b>Abstract</b> is the authors’ arXiv abstract; it is not an AI summary.</p>
+<p>While a paper is processing, its card is dimmed and the progress bar shows the current step: <b>Fetching metadata</b>, <b>Fetching Markdown</b>, then <b>Generating graph</b>. If usable HTML is unavailable, <b>Fetching PDF</b> appears while the server extracts PDF text. During <b>Generating graph</b>, the bar shows an estimate of time left when one is available. The estimate can run out before the graph is ready. The bar then continues without a countdown. The Library checks processing papers automatically. Reopening the Library resumes these checks. A paper’s <b>Abstract</b> is the authors’ arXiv abstract; it is not an AI summary.</p>
 <figure>
   <img src="help/img/processing.png" width="316" height="175" alt="A paper card showing Generating graph, About 35s left, and a partly filled progress bar." />
   <figcaption>The Library shows the current step and an estimate of time left while the graph is being generated.</figcaption>
 </figure>
 <p>Before a new graph is ready, the app leaves out cards that have no link to another card. If nothing connected remains, generation fails.</p>
 <p>If processing fails, the entry moves to <b>Papers with errors</b>. It shows the failed step, a message and an error code. When <b>Retry</b> is available, click it to continue using already saved text files. Adding the same paper again does not retry it. If the server restarts during processing, an interrupted paper becomes a retryable error.</p>
-<p>This first version needs usable arXiv HTML to retrieve the paper’s text. Papers without it show an error; there is no PDF extraction or OCR fallback. If the server’s OpenRouter key is missing or rejected, the entry explains that the server operator must fix it before you retry. MIRA-extraction reads the whole text in one request. Papers over its 400,000-character limit show an error and are not shortened.</p>
+<p>The server first tries arXiv HTML. If it is unavailable or contains only landing-page navigation, the server extracts text from the exact version’s PDF. PDF columns, captions and sections can arrive out of order. The model is asked to infer the reading sequence from context and preserve uncertainty. Check the authors’ passages, especially around tables and formulas. PDFs without usable text show an error; OCR is not supported. If the server’s OpenRouter key is missing or rejected, the entry explains that the server operator must fix it before you retry. MIRA-extraction reads the whole text in one request. Papers over its 400,000-character limit show an error and are not shortened.</p>
 <p>If the server cannot be reached, the Library shows saved records when available and retries its connection automatically. Opening a paper still needs arXiv for the PDF and the server for the graph.</p>
 
 <h2 id="layout">The screen</h2>

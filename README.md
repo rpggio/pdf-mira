@@ -31,7 +31,7 @@ pnpm dev
 
 Open [localhost:5178](http://localhost:5178/) and choose an example from the Library. The examples work without an API key.
 
-To import a new arXiv paper, set `OPENROUTER_API_KEY` in the server environment before starting the app, then use **Add paper**. Generation sends the paper’s Markdown to OpenRouter and may incur charges. Keep the key out of Git, command arguments, and logs. Imported PDFs open directly from arXiv. The server keeps the text in a private cache for retries. Papers and graphs you add are stored under `data/papers`, which Git ignores.
+To import a new arXiv paper, set `OPENROUTER_API_KEY` in the server environment before starting the app, then use **Add paper**. Generation sends the paper’s text (HTML-derived Markdown, or PDF text when usable HTML is unavailable) to OpenRouter and may incur charges. Keep the key out of Git, command arguments, and logs. Imported PDFs open directly from arXiv. The server keeps the text in a private cache for retries. Papers and graphs you add are stored under `data/papers`, which Git ignores.
 
 Run this prototype on your own computer or a trusted private network. The development server listens on localhost, and the API has no accounts. An optional invite gate for shared deployments is described in the [development guide](docs/development.md#optional-invite-gate).
 

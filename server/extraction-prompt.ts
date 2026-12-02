@@ -5,6 +5,9 @@ const extractionPrompt = new AsyncLocalStorage<string>();
 let wrappedFetch: typeof fetch | undefined;
 
 export const COMPACT_PROMPT_VERSION = "compact-v5";
+export const PDF_PROMPT_VERSION = `${COMPACT_PROMPT_VERSION}-pdf-v1`;
+const pdfGuidance = `PDF TEXT INPUT
+The input was extracted from a PDF, not HTML. Page boundaries are marked. Columns, sections, captions, footnotes, and tables may appear out of reading order; words may be split across lines. Infer the intended reading sequence from headings, sentence continuity, and surrounding context rather than assuming adjacent text belongs together. Do not infer a causal or argumentative connection from extraction order alone. Preserve uncertainty when sequence or meaning is ambiguous, and omit claims that cannot be grounded. Quote only words present in the input; never invent missing text or treat page markers as author text.`;
 const addendum = `CORE REASONING MAP
 
 Create one grounded reading of the paper's arguments. Other maps may organize the same paper around different questions or levels of detail. Keep the JSON shape, node types, edge grammar and quotation rules above. Use distinct records so a reader can follow the reasoning and inspect how claims, evidence, studies, methods and sources connect in MIRA.
@@ -16,7 +19,7 @@ Create one grounded reading of the paper's arguments. Other maps may organize th
 5. Use the size guide to choose how much detail to show. Expand first into independently supported arguments, distinct worked examples, material qualifications, and provenance that readers can follow. Adjust for the density of the paper's substantive content, especially when references or appendices account for much of its length. Omit repetitions and filler. Use short labels without node-type prefixes and anchor records to the paper. Quote a relation when a passage establishes the connection between its endpoints.
 6. Before emitting JSON, verify that each SourceDocument describes a work distinct from the input paper. Omit any self-source and its relations. Check that every edge endpoint exists and every card has a justified link to another card. Trace each Question back to its answers and supporting or opposing Evidence. Keep separate arguments when the paper warrants them. Return only the JSON graph.`;
 
-export async function withCompactPrompt<T>(markdownLength: number, extract: () => Promise<T>): Promise<T> {
+export async function withCompactPrompt<T>(markdownLength: number, extract: () => Promise<T>, pdfText = false): Promise<T> {
   const targetCards = Math.max(6, Math.round(markdownLength * 26 / 100_000));
   const sizeGuide = `For this paper, aim for roughly ${targetCards} visible cards across all record types. Treat this as a flexible target, neither a quota nor a cap.`;
   // The pinned extractor uses global fetch and has no prompt override.
@@ -36,5 +39,5 @@ export async function withCompactPrompt<T>(markdownLength: number, extract: () =
     };
     globalThis.fetch = wrappedFetch;
   }
-  return extractionPrompt.run(addendum + "\n\n" + sizeGuide, extract);
+  return extractionPrompt.run(addendum + "\n\n" + sizeGuide + (pdfText ? "\n\n" + pdfGuidance : ""), extract);
 }

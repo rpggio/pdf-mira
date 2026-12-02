@@ -55,7 +55,7 @@ Keep a custom `PAPERS_DIR` outside the Vite workspace or under the repository’
 
 The Library loads every paper from the API, caches records in local storage, and polls processing jobs after reload. Extra maps added with **+ graph** stay in IndexedDB, scoped to the browser and site.
 
-The backend resolves an arXiv URL or ID to a specific version through the [arXiv Atom API](https://info.arxiv.org/help/api/user-manual.html) and stores the descriptor. The browser loads the versioned PDF directly from arXiv. It retrieves HTML-derived Markdown using [arxiv2md](https://github.com/timf34/arxiv2md#rest-api), keeping references, citations, and the table of contents. Papers without usable HTML fail with `NO_USABLE_HTML`. The Library shows the authors’ arXiv abstract.
+The backend resolves an arXiv URL or ID to a specific version through the [arXiv Atom API](https://info.arxiv.org/help/api/user-manual.html) and stores the descriptor. The browser loads the versioned PDF directly from arXiv. It retrieves HTML-derived Markdown using [arxiv2md](https://github.com/timf34/arxiv2md#rest-api), keeping references, citations, and the table of contents. When HTML is unavailable (`NO_USABLE_HTML`), the server downloads the versioned PDF and extracts text with pdf.js, preserving page boundaries. Unrelated acquisition errors remain retryable rather than triggering a fallback. The private `paper.md` cache can hold either HTML-derived Markdown or PDF text; `provenance.markdown` records `provider: "pdfjs"`, `format: "pdf-text"`, the PDF URL and page count for the fallback. Retries replace known landing-page caches automatically. PDFs without usable text fail with `NO_USABLE_PDF_TEXT`; OCR is not supported. The Library shows the authors’ arXiv abstract.
 
 Each paper lives in a base64url-encoded directory under `PAPERS_DIR`, including legacy IDs with slashes. The backend writes `record.json`, a private `paper.md` cache, `paper.mira.jsonld`, `extraction-report.json`, and `processing.log` as work progresses. Atomic renames publish complete artifacts. A per-paper lock prevents duplicate jobs across processes on one host. Startup and a 30-second sweep recover abandoned jobs as retryable errors and restore ready records from interrupted regenerations. Shared storage across multiple hosts is unsupported. Explicit retry reuses completed acquisition artifacts.
 
@@ -73,7 +73,7 @@ Structured errors carry a stage where available, a code, a message, and a retrya
 
 ## Map generation and audit
 
-[`server/converter.ts`](../server/converter.ts) calls the pinned [MIRA-extraction](https://github.com/MIRA-science/MIRA-extraction) dependency through its `decompose` API. The [extraction prompt](../server/extraction-prompt.ts) asks for a grounded account of the argument and adjusts the target map size to the amount of substantive content. The stored Markdown goes to OpenRouter in one streamed request. The converter rejects inputs over 400,000 characters and uses the extractor’s idle and progress watchdogs.
+[`server/converter.ts`](../server/converter.ts) calls the pinned [MIRA-extraction](https://github.com/MIRA-science/MIRA-extraction) dependency through its `decompose` API. The [extraction prompt](../server/extraction-prompt.ts) asks for a grounded account of the argument and adjusts the target map size to the amount of substantive content. The stored text goes to OpenRouter in one streamed request. PDF input uses a separate prompt version with guidance about columns and sections arriving out of order; the model should infer reading sequence from context, preserve uncertainty and never invent missing text. Graph provenance identifies PDF extraction and its approximate reading order. The converter rejects inputs over 400,000 characters and uses the extractor’s idle and progress watchdogs.
 
 The pinned extractor has no published license. Obtain upstream permission before redistributing a package or image that includes the extractor.
 
@@ -96,6 +96,8 @@ node scripts/regenerate-papers.mjs 2501.11120v1
 Pass one or more versioned IDs to select papers. Omitting IDs regenerates all eligible ready arXiv papers in that library. The command reuses saved Markdown and publishes a new map after validation. A failed regeneration restores the previous ready record.
 
 ## Reader internals
+
+The reader loads graphs and the PDF independently. The graph is usable while the PDF downloads and its text is indexed; passage navigation becomes available when the PDF is ready. PDF failures stay in the PDF pane so the graph remains available.
 
 - [`parse.ts`](../src/lib/parse.ts) reads MIRA JSON-LD and working graph JSON. [`graph.ts`](../src/lib/graph.ts) drops dangling links and marks unquoted relations as inferred. The reader treats saved maps as read-only. It derives display keys in stored node order, counting separately for each type, and strips matching type prefixes from displayed titles. It uses the original IDs for links, anchors, and selection.
 - [`modules/pdf-viewer`](../modules/pdf-viewer/) owns the pdf.js imports, worker, stylesheet, document lifetime, page rendering, and text extraction. The reader consumes page geometry and text elements through the module. The browser entry point uses the legacy library, worker, and stylesheet. The Node entry point uses the legacy library for fixture tools and unit tests.

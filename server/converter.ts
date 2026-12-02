@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { tsImport } from "tsx/esm/api";
 import { parseGraphFile } from "../src/lib/parse.ts";
 import { ApiError } from "./arxiv.ts";
-import { COMPACT_PROMPT_VERSION, withCompactPrompt } from "./extraction-prompt.ts";
+import { COMPACT_PROMPT_VERSION, PDF_PROMPT_VERSION, withCompactPrompt } from "./extraction-prompt.ts";
 
 // Installed as an immutable Git dependency, never copied into this app's source.
 export const MIRA_REVISION = "8d98e3579cd86723c167bab89d49bb4c48401fbc";
@@ -51,7 +51,7 @@ async function loadExtractor(): Promise<Extractor> {
   return extractor!;
 }
 
-export async function convertMarkdown(id: string, markdown: string, onProgress?: (event: ExtractionProgress) => void, options: { upstreamPrompt?: boolean } = {}): Promise<ConversionResult> {
+export async function convertMarkdown(id: string, markdown: string, onProgress?: (event: ExtractionProgress) => void, options: { upstreamPrompt?: boolean; pdfText?: boolean } = {}): Promise<ConversionResult> {
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) throw new ApiError(503, "OPENROUTER_KEY_MISSING", "Graph generation needs the server's OpenRouter key. Ask the server operator to configure the key, then retry.");
   const engine = await loadExtractor();
@@ -63,13 +63,13 @@ export async function convertMarkdown(id: string, markdown: string, onProgress?:
     const extract = () => engine.decompose({ text: markdown }, {
       apiKey, model, slug: `arxiv-${Buffer.from(id).toString("base64url")}`, creatorName: "PDF Argument Reader", onProgress,
     });
-    const result = await (options.upstreamPrompt ? extract() : withCompactPrompt(markdown.length, extract));
+    const result = await (options.upstreamPrompt ? extract() : withCompactPrompt(markdown.length, extract, options.pdfText));
     validateMira(result.jsonld);
     return {
       jsonld: result.jsonld,
       provenance: { arxivId: id, inputSha256: createHash("sha256").update(markdown).digest("hex"),
         converterVersion: `MIRA-extraction@${MIRA_REVISION}`, requestedModel: model,
-        model: result.models[0] || model, models: result.models, promptVersion: options.upstreamPrompt ? undefined : COMPACT_PROMPT_VERSION,
+        model: result.models[0] || model, models: result.models, promptVersion: options.upstreamPrompt ? undefined : options.pdfText ? PDF_PROMPT_VERSION : COMPACT_PROMPT_VERSION,
         elapsedSeconds: (performance.now() - started) / 1000, convertedAt: new Date().toISOString() },
       diagnostics: { report: result.report, dropped: result.dropped, stats: result.stats, usage: result.usage, models: result.models },
     };

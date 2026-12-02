@@ -51,15 +51,38 @@ export async function fetchMetadata(input: string) {
   metadataQueue = task.catch(() => {});
   return task;
 }
+// arxiv2md can return HTTP 200 with the abstract page's navigation instead
+// of article text when arXiv has no HTML version. Also check old caches.
+export function validateArticleMarkdown(text: string) {
+  const landingHeadings = [/^#{1,6}\s+Submission history\s*$/mi, /^#{1,6}\s+Access Paper:\s*$/mi,
+    /^#{1,6}\s+Bibliographic and Citation Tools\s*$/mi, /^#{1,6}\s+arXivLabs: experimental projects with community collaborators\s*$/mi];
+  if (landingHeadings.filter((heading) => heading.test(text)).length >= 3)
+    throw new ApiError(422, "NO_USABLE_HTML", "No usable HTML-derived Markdown is available for this paper.", false);
+}
 export async function fetchMarkdown(id: string) {
   const url = `https://arxiv2md.org/api/markdown?url=${encodeURIComponent(id)}&remove_refs=false&remove_citations=false&remove_toc=false`;
   let r: Response;
   try { r = await checkedFetch(url); } catch (e) {
-    if (e instanceof ApiError && /\((404|422)\)/.test(e.message)) throw new ApiError(422, "NO_USABLE_HTML", "No usable HTML-derived Markdown is available for this paper. PDF extraction and OCR are not supported.", false);
+    if (e instanceof ApiError && /\((404|422)\)/.test(e.message)) throw new ApiError(422, "NO_USABLE_HTML", "No usable HTML-derived Markdown is available for this paper.", false);
     throw e;
   }
   const text = await r.text();
+  validateArticleMarkdown(text);
   if (text.trim().length < 100 || /^\s*(?:<!doctype|<html|\{\s*"(?:error|detail)")/i.test(text))
-    throw new ApiError(422, "NO_USABLE_HTML", "No usable HTML-derived Markdown is available for this paper. PDF extraction and OCR are not supported.", false);
+    throw new ApiError(422, "NO_USABLE_HTML", "No usable HTML-derived Markdown is available for this paper.", false);
   return { text, url };
+}
+
+export async function fetchPdfText(id: string) {
+  const url = `https://arxiv.org/pdf/${id.split("/").map(encodeURIComponent).join("/")}`;
+  const response = await checkedFetch(url);
+  const data = new Uint8Array(await response.arrayBuffer());
+  try {
+    const { readPdfLines } = await import("../modules/pdf-viewer/node.ts");
+    const pages = await readPdfLines(data);
+    if (pages.join("").replace(/[^\p{L}\p{N}]/gu, "").length < 100) throw new Error("No readable text");
+    return { text: pages.map((text, i) => `## PDF page ${i + 1}\n\n${text}`).join("\n\n"), url, pages: pages.length };
+  } catch {
+    throw new ApiError(422, "NO_USABLE_PDF_TEXT", "The PDF could not provide usable text. Scanned papers need OCR, which is not supported.", false);
+  }
 }

@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { PaperStore, storageKey, type Adapters } from "../server/papers.ts";
-import { ApiError, fetchMarkdown, fetchMetadata, normalizeArxiv } from "../server/arxiv.ts";
+import { ApiError, fetchMarkdown, fetchMetadata, fetchPdfText, normalizeArxiv } from "../server/arxiv.ts";
 import { convertMarkdown, validateMira } from "../server/converter.ts";
 import { paperApi } from "../server/api.ts";
 import { parseGraphFile } from "../src/lib/parse.ts";
@@ -22,6 +22,7 @@ const mira = { "@graph": [
   { "@id": "quote1", "@type": "Item", content: "Content persists." },
 ] };
 const roots: string[] = [];
+const landingPageMarkdown = "# Title: Example paper\n\n## Submission history\n\n## Access Paper:\n\n# Bibliographic and Citation Tools\n\n# arXivLabs: experimental projects with community collaborators";
 const close: (() => Promise<void>)[] = [];
 afterEach(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await Promise.all(close.splice(0).map((f) => f())); await Promise.all(roots.splice(0).map((d) => rm(d, { recursive: true, force: true }))); });
 async function setup(overrides: Partial<Adapters> = {}) {
@@ -29,6 +30,7 @@ async function setup(overrides: Partial<Adapters> = {}) {
   const adapters = {
     metadata: vi.fn(async (id: string) => ({ id: /v\d+$/.test(id) ? id : `${id}v2`, title: "Paper", authors: "Author", abstract: "Original abstract", descriptor: { summary: "Original abstract", category: { "@_term": "cs.DS" } }, metadataUrl: "https://export.arxiv.org/api/query" })),
     markdown: vi.fn(async () => ({ text: "Content persists. [1]\n\n## References\n[1] Prior work.", url: "https://arxiv2md.org/api/markdown" })),
+    pdfText: vi.fn(async () => ({ text: "## PDF page 1\n\nContent persists.", url: "https://arxiv.org/pdf/2501.11120v2", pages: 1 })),
     convert: vi.fn(async () => ({ jsonld: mira, provenance: { arxivId: "2501.11120v2", inputSha256: "hash", converterVersion: "test-1", model: "test-model", convertedAt: new Date().toISOString() } })),
     ...overrides,
   };
@@ -62,9 +64,53 @@ describe("arXiv identity and acquisition", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("no HTML", { status: 404 })));
     await expect(fetchMarkdown("2501.11120v2")).rejects.toMatchObject({ code: "NO_USABLE_HTML", retryable: false });
   });
+  it("rejects a successful response containing abstract-page navigation", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(landingPageMarkdown)));
+    await expect(fetchMarkdown("2501.11120v2")).rejects.toMatchObject({ code: "NO_USABLE_HTML", retryable: false });
+  });
+  it("extracts actual PDF bytes with page boundaries and rejects unreadable input", async () => {
+    const pdf = await readFile(resolve("samples/papers/c2FtcGxlOnJhaW4tZ2FyZGVucw/paper.pdf"));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(pdf)));
+    const result = await fetchPdfText("hep-th/9901001v3");
+    expect(result.url).toBe("https://arxiv.org/pdf/hep-th/9901001v3");
+    expect(result.text).toContain("## PDF page 1"); expect(result.pages).toBeGreaterThan(0);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("Not a PDF")));
+    await expect(fetchPdfText("2501.11120v2")).rejects.toMatchObject({ code: "NO_USABLE_PDF_TEXT", retryable: false });
+  });
 });
 
 describe("durable ingestion", () => {
+  it("replaces cached landing-page text on retry and reuses PDF text after generation fails", async () => {
+    const { store, adapters, root } = await setup({ convert: vi.fn(async () => { throw new ApiError(502, "INVALID_CONVERSION", "Invalid graph"); }) });
+    await store.submit("2501.11120v2"); await store.idle();
+    await writeFile(join(root, storageKey("2501.11120v2"), "paper.md"), landingPageMarkdown);
+    await store.retry("2501.11120v2"); await store.idle();
+    expect(adapters.convert).toHaveBeenCalledTimes(2);
+    expect(adapters.pdfText).toHaveBeenCalledTimes(1);
+    expect(await readFile(join(root, storageKey("2501.11120v2"), "paper.md"), "utf8")).toContain("PDF page 1");
+    await store.retry("2501.11120v2"); await store.idle();
+    expect(adapters.pdfText).toHaveBeenCalledTimes(1);
+    expect(adapters.convert).toHaveBeenLastCalledWith("2501.11120v2", expect.stringContaining("PDF page 1"), expect.any(Function), { pdfText: true });
+  });
+  it("falls back for missing HTML and permits retry of legacy non-retryable HTML failures", async () => {
+    const { store, adapters, root } = await setup({ markdown: async () => { throw new ApiError(422, "NO_USABLE_HTML", "No HTML", false); } });
+    await store.submit("2501.11120v2"); await store.idle();
+    const paper = (await store.get("2501.11120v2"))!;
+    expect(paper).toMatchObject({ status: "ready", provenance: { markdown: { provider: "pdfjs", format: "pdf-text", pages: 1 } } });
+    expect(paper.graphs?.[0].provenance).toContain("from PDF text");
+    await rm(join(root, storageKey(paper.id), "paper.md"));
+    paper.status = "error"; paper.artifacts = {}; paper.error = { stage: "fetching_markdown", code: "NO_USABLE_HTML", message: "No HTML", retryable: false };
+    await writeFile(join(root, storageKey(paper.id), "record.json"), JSON.stringify(paper));
+    await store.retry(paper.id); await store.idle();
+    expect((await store.get(paper.id))?.status).toBe("ready");
+    expect(adapters.pdfText).toHaveBeenCalledTimes(2);
+  });
+  it("does not fall back on transient HTML service failures", async () => {
+    const { store, adapters } = await setup({ markdown: async () => { throw new ApiError(502, "UPSTREAM_UNAVAILABLE", "Unavailable"); } });
+    await store.submit("2501.11120v2"); await store.idle();
+    expect(adapters.pdfText).not.toHaveBeenCalled(); expect(adapters.convert).not.toHaveBeenCalled();
+    expect((await store.get("2501.11120v2"))?.error?.code).toBe("UPSTREAM_UNAVAILABLE");
+  });
   it("reuses stored results and prevents duplicate jobs across store instances", async () => {
     const { store, adapters, root } = await setup(); const other = new PaperStore(root, adapters);
     const results = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? other : store).submit("2501.11120")));
@@ -203,7 +249,7 @@ describe("HTTP contract and converter adapter", () => {
   it("returns 202/200, Location, error records as 200, and only published artifacts", async () => {
     let finish!: () => void;
     const wait = new Promise<void>((r) => finish = r);
-    const { store } = await setup({ markdown: async () => { await wait; throw new ApiError(422, "NO_USABLE_HTML", "No HTML", false); } });
+    const { store } = await setup({ markdown: async () => { await wait; throw new ApiError(422, "NO_USABLE_HTML", "No HTML", false); }, pdfText: async () => { throw new ApiError(422, "NO_USABLE_PDF_TEXT", "No text", false); } });
     const base = await serve(store);
     try {
       expect((await fetch(`${base}/api/papers`)).status).toBe(200);
@@ -214,7 +260,7 @@ describe("HTTP contract and converter adapter", () => {
       expect((await fetch(location)).status).toBe(200);
       expect((await fetch(`${location}/artifacts/paper.pdf`)).status).toBe(404);
       finish(); await store.idle();
-      expect(await (await fetch(location)).json()).toMatchObject({ status: "error", error: { code: "NO_USABLE_HTML" } });
+      expect(await (await fetch(location)).json()).toMatchObject({ status: "error", error: { code: "NO_USABLE_PDF_TEXT" } });
       expect((await fetch(`${base}/api/papers`, { method: "POST", body: JSON.stringify({ arxiv: "hep-th/9901001v3" }) })).status).toBe(200);
       expect((await fetch(`${location}/retry`, { method: "POST" })).status).toBe(409);
       expect((await fetch(`${base}/api/papers/unknown`)).status).toBe(404);

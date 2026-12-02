@@ -2,7 +2,12 @@ import { Feedback } from "./Feedback.tsx";
 import { useEffect, useRef, useState } from "react";
 import { HELP_URL } from "./HelpDrawer.tsx";
 import type { PaperSource } from "../lib/store.ts";
-import { cachedPapers, cachePapers, paperRequest, paperSource, paperUrl, sortPapers, STAGE_LABEL, type PaperRecord } from "../lib/papers.ts";
+import { cachedPapers, cachePapers, paperRequest, paperSource, paperUrl, sortPapers, arxivUrl, STAGE_LABEL, type PaperRecord } from "../lib/papers.ts";
+
+function truncate(text: string, limit: number) {
+  const chars = Array.from(text);
+  return chars.length > limit ? chars.slice(0, limit - 1).join("").trimEnd() + "…" : text;
+}
 
 function remainingLabel(seconds: number) {
   const rounded = Math.ceil(seconds / 5) * 5;
@@ -91,8 +96,8 @@ export function Library({ onOpen, gated, contactEmail }: { onOpen(p: PaperSource
       {p.status === "ready"
         ? <button className="paper-title" onClick={() => onOpen(paperSource(p))}>{p.title}</button>
         : <span className="paper-title">{p.title}</span>}
-      <span className="paper-authors">{p.authors}</span>
-      {p.abstract && <details><summary>Abstract</summary><p>{p.abstract}</p></details>}
+      <span className="paper-authors">{truncate(p.authors, 250)}</span>
+      {(p.abstract || p.arxivId) && <details><summary>Abstract</summary>{p.abstract && <p>{truncate(p.abstract, 1500)}</p>}{p.arxivId && <a href={arxivUrl(p.arxivId, "abs")} target="_blank" rel="noopener noreferrer">[arxiv]</a>}</details>}
       {processing && <div className="paper-progress">
         <div className="paper-progress-label">
           <span role="status">{STAGE_LABEL[p.stage]}…</span>
@@ -103,7 +108,7 @@ export function Library({ onOpen, gated, contactEmail }: { onOpen(p: PaperSource
       {p.error && <div className="paper-error" role="status">
         <b>Failed · {STAGE_LABEL[p.error.stage ?? p.stage]}</b>
         <p>{p.error.message} <span className="mono">({p.error.code})</span></p>
-        {p.error.retryable && <button className="small retry" disabled={retrying.includes(p.id)} onClick={() => retry(p.id)}>{retrying.includes(p.id) ? "Retrying…" : "Retry"}</button>}
+        {(p.error.retryable || p.error.code === "NO_USABLE_HTML") && <button className="small retry" disabled={retrying.includes(p.id)} onClick={() => retry(p.id)}>{retrying.includes(p.id) ? "Retrying…" : "Retry"}</button>}
       </div>}
     </article>;
   })}</div>;

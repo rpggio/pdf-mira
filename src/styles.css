@@ -369,12 +369,19 @@ button.paper-title:focus-visible {
   min-height: 44px;
   flex-wrap: wrap;
 }
+.doc-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.doc-heading a { flex-shrink: 0; }
 .doc-title {
   font: 600 14px var(--serif);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex: 1;
 }
 .divider {
   cursor: col-resize;
